@@ -4,6 +4,7 @@ pragma solidity ^0.8.25;
 import {BaseTest} from "./BaseTest.sol";
 import {COWShed, Call} from "src/COWShed.sol";
 import {COWShedExecutorFactory} from "src/COWShedExecutorFactory.sol";
+import {COWShedFactory} from "src/COWShedFactory.sol";
 import {ICOWShedSetup} from "src/ICOWShedSetup.sol";
 
 /// @dev Records its caller and any value received.
@@ -43,6 +44,25 @@ contract RevertingSetup is ICOWShedSetup {
 
     function setup(address, address, bytes calldata) external pure override {
         revert SetupBoom();
+    }
+}
+
+/// @dev A setup target that follows the `ICOWShedSetup` guidance: factory only, once per shed.
+contract GuardedSetup is ICOWShedSetup {
+    error OnlyFactory();
+    error AlreadySetUp();
+
+    address public immutable FACTORY;
+    mapping(address => bool) public isSetUp;
+
+    constructor(address factory) {
+        FACTORY = factory;
+    }
+
+    function setup(address shed, address, bytes calldata) external override {
+        if (msg.sender != FACTORY) revert OnlyFactory();
+        if (isSetUp[shed]) revert AlreadySetUp();
+        isSetUp[shed] = true;
     }
 }
 
@@ -95,8 +115,7 @@ contract COWShedExecutorFactorySetupTest is BaseTest {
         bytes memory dataA = _pingData(0);
         bytes memory dataB = abi.encode(makeAddr("other"), uint256(0), bytes(""));
 
-        address a =
-            executorFactory.proxyOf(user.addr, address(routingExecutor), SALT, address(routingExecutor), dataA);
+        address a = executorFactory.proxyOf(user.addr, address(routingExecutor), SALT, address(routingExecutor), dataA);
         // different setup data -> different address
         address diffData =
             executorFactory.proxyOf(user.addr, address(routingExecutor), SALT, address(routingExecutor), dataB);
@@ -106,6 +125,21 @@ contract COWShedExecutorFactorySetupTest is BaseTest {
         // plain (no-setup) path from #61 is distinct
         address plain = executorFactory.proxyOf(user.addr, address(routingExecutor), SALT);
 
+        // different trusted executor -> different address
+        address diffExecutor =
+            executorFactory.proxyOf(user.addr, makeAddr("otherExecutor"), SALT, address(routingExecutor), dataA);
+        // different salt -> different address
+        address diffSalt = executorFactory.proxyOf(
+            user.addr, address(routingExecutor), bytes32(uint256(2)), address(routingExecutor), dataA
+        );
+        // different owner -> different address
+        address diffOwner = executorFactory.proxyOf(
+            makeAddr("otherOwner"), address(routingExecutor), SALT, address(routingExecutor), dataA
+        );
+
+        assertTrue(a != diffExecutor, "trusted executor should change address");
+        assertTrue(a != diffSalt, "salt should change address");
+        assertTrue(a != diffOwner, "owner should change address");
         assertTrue(a != diffData, "setup data should change address");
         assertTrue(a != diffTarget, "setup target should change address");
         assertTrue(a != plain, "setup path should differ from plain path");
@@ -152,5 +186,96 @@ contract COWShedExecutorFactorySetupTest is BaseTest {
         assertEq(recorder.lastValue(), 0.3 ether, "value not forwarded by the shed");
         assertEq(address(recorder).balance, 0.3 ether, "recorder did not receive value");
         assertEq(deployed.balance, 0.7 ether, "shed should retain the remainder");
+    }
+
+    function testDeploysWithDifferentExecutorAndSalt() external {
+        RoutingSetupExecutor otherExecutor = new RoutingSetupExecutor();
+        bytes32 otherSalt = bytes32(uint256(2));
+        bytes memory data = _pingData(0);
+
+        address a = executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), data
+        );
+        // another executor, which is also the setup target so that it can route the call
+        address b = executorFactory.initializeProxyWithSetup(
+            user.addr, address(otherExecutor), SALT, address(otherExecutor), data
+        );
+        // same executor and setup call, another salt
+        address c = executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), otherSalt, address(routingExecutor), data
+        );
+
+        assertTrue(a != b && a != c && b != c, "each combination should be its own shed");
+        assertEq(COWShed(payable(a)).trustedExecutor(), address(routingExecutor), "wrong executor on a");
+        assertEq(COWShed(payable(c)).trustedExecutor(), address(routingExecutor), "wrong executor on c");
+        assertEq(COWShed(payable(b)).trustedExecutor(), address(otherExecutor), "wrong executor on b");
+        // each setup target was called once per shed it set up
+        assertEq(routingExecutor.setupCount(), 2, "routing executor should set up a and c");
+        assertEq(otherExecutor.setupCount(), 1, "other executor should set up b");
+        assertEq(otherExecutor.lastShed(), b, "other executor got the wrong shed");
+        assertEq(executorFactory.ownerOf(b), user.addr, "ownerOf not recorded on b");
+    }
+
+    function testEmitsSetupInputs() external {
+        bytes memory data = _pingData(0);
+        address predicted =
+            executorFactory.proxyOf(user.addr, address(routingExecutor), SALT, address(routingExecutor), data);
+
+        vm.expectEmit(address(executorFactory));
+        emit COWShedFactory.COWShedBuilt(user.addr, predicted);
+        vm.expectEmit(address(executorFactory));
+        emit COWShedExecutorFactory.COWShedBuiltWithSetup(
+            user.addr, predicted, address(routingExecutor), SALT, address(routingExecutor), keccak256(data)
+        );
+        executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), data
+        );
+    }
+
+    function testGuardedSetupRejectsDirectCalls() external {
+        GuardedSetup guarded = new GuardedSetup(address(executorFactory));
+        address shed = executorFactory.initializeProxyWithSetup(user.addr, address(0), SALT, address(guarded), hex"");
+        assertTrue(guarded.isSetUp(shed), "setup did not run");
+
+        // replaying the factory's call directly is rejected
+        vm.expectRevert(GuardedSetup.OnlyFactory.selector);
+        guarded.setup(shed, user.addr, hex"");
+
+        // and so is a direct call for a shed that was never set up
+        vm.prank(user.addr);
+        vm.expectRevert(GuardedSetup.OnlyFactory.selector);
+        guarded.setup(makeAddr("someShed"), user.addr, hex"");
+    }
+
+    function testFactoryNeverRepeatsSetup() external {
+        GuardedSetup guarded = new GuardedSetup(address(executorFactory));
+        address shed = executorFactory.initializeProxyWithSetup(user.addr, address(0), SALT, address(guarded), hex"");
+
+        // a second deployment request is a no-op: it would revert with `AlreadySetUp` if the
+        // factory called the target again
+        address again = executorFactory.initializeProxyWithSetup(user.addr, address(0), SALT, address(guarded), hex"");
+        assertEq(again, shed, "should return the same proxy");
+    }
+
+    function testThirdPartySetupDoesNotTouchTheOwnersShed() external {
+        bytes memory ownersData = _pingData(0);
+        address ownersShed =
+            executorFactory.proxyOf(user.addr, address(routingExecutor), SALT, address(routingExecutor), ownersData);
+
+        // someone else deploys a shed for the same owner with setup data of their choice
+        bytes memory attackerData = abi.encode(address(recorder), uint256(0), abi.encodeCall(Recorder.ping, ()), "x");
+        vm.prank(makeAddr("attacker"));
+        address attackersShed = executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), attackerData
+        );
+
+        // it lands elsewhere, and the owner's intended shed is still free to be deployed
+        assertTrue(attackersShed != ownersShed, "attacker should not reach the owner's shed");
+        assertEq(ownersShed.code.length, 0, "owner's shed should be untouched");
+
+        address deployed = executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), ownersData
+        );
+        assertEq(deployed, ownersShed, "owner's shed should deploy at its address");
     }
 }

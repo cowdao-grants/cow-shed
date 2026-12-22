@@ -24,6 +24,18 @@ contract COWShedExecutorFactory is COWShedFactory {
         address indexed owner, address indexed shed, address indexed initialTrustedExecutor, bytes32 salt
     );
 
+    /// @notice Emitted, together with `COWShedBuilt`, when a proxy is deployed with a setup call.
+    /// @dev Carries the inputs the proxy address commits to. The setup data itself is not
+    ///      logged, only its hash, which is what the address commits to.
+    event COWShedBuiltWithSetup(
+        address indexed owner,
+        address indexed shed,
+        address indexed initialTrustedExecutor,
+        bytes32 salt,
+        address setupTarget,
+        bytes32 setupDataHash
+    );
+
     constructor(address impl) COWShedFactory(impl) {}
 
     /// @notice deterministic address for a proxy preconfigured with a specific trusted executor
@@ -142,6 +154,15 @@ contract COWShedExecutorFactory is COWShedFactory {
     ///      as a discardable solver pre-interaction. The callback receives the freshly deployed
     ///      `proxy` address, which it cannot know from `setupData` alone (that data is committed
     ///      into the proxy address). If the setup call reverts, the whole deployment reverts.
+    ///
+    ///      Anyone can call this for any `owner`: the caller is not authenticated and `owner`
+    ///      is not asked for consent. What protects the owner is the address. A caller who
+    ///      picks a different executor, salt, setup target or setup data deploys a different
+    ///      shed, which the owner never funded or used and which does not get in the way of
+    ///      the shed the owner intended. It follows that:
+    ///      - a shed listing someone as its owner is not evidence that they asked for it, and
+    ///      - a setup target must not treat the `owner` it receives as having approved the
+    ///        call. See `ICOWShedSetup`.
     /// @return proxy - The address of the (possibly newly) deployed proxy.
     function initializeProxyWithSetup(
         address owner,
@@ -160,6 +181,8 @@ contract COWShedExecutorFactory is COWShedFactory {
 
             // set reverse mapping of proxy to owner
             ownerOf[proxy] = owner;
+
+            emit COWShedBuiltWithSetup(owner, proxy, trustedExecutor, salt, setupTarget, keccak256(setupData));
 
             // run the one-time setup call, passing the deployed proxy address to the target
             ICOWShedSetup(setupTarget).setup(proxy, owner, setupData);
