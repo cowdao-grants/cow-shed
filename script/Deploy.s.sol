@@ -55,8 +55,12 @@ contract DeployScript is Script {
         }
 
         // Deploy COWShed variant that delegates EIP-1271 signature validation to its trusted executor
-        vm.broadcast();
-        COWShed cowShedWithExecutorSigner = new COWShedWithExecutorSigner{salt: SALT}();
+        COWShed cowShedWithExecutorSigner =
+            COWShed(payable(create2Address(type(COWShedWithExecutorSigner).creationCode)));
+        if (address(cowShedWithExecutorSigner).code.length == 0) {
+            vm.broadcast();
+            new COWShedWithExecutorSigner{salt: SALT}();
+        }
 
         // Deploy factory
         COWShedFactory factory = COWShedFactory(create2Address(factoryCreationCode(address(cowShed))));
@@ -75,9 +79,17 @@ contract DeployScript is Script {
 
         // Deploy factory for the executor-signer variant. Integrations use its
         // (owner, trustedExecutor, salt) overloads to deploy preconfigured proxies.
-        vm.broadcast();
-        COWShedExecutorFactory factoryForExecutorSigner =
+        COWShedExecutorFactory factoryForExecutorSigner = COWShedExecutorFactory(
+            create2Address(
+                abi.encodePacked(
+                    type(COWShedExecutorFactory).creationCode, abi.encode(address(cowShedWithExecutorSigner))
+                )
+            )
+        );
+        if (address(factoryForExecutorSigner).code.length == 0) {
+            vm.broadcast();
             new COWShedExecutorFactory{salt: SALT}(address(cowShedWithExecutorSigner));
+        }
 
         return Deployment({
             cowShed: cowShed,

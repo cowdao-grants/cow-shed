@@ -4,7 +4,9 @@ pragma solidity ^0.8.25;
 import {Test, Vm} from "forge-std/Test.sol";
 
 import {DeployScript, SALT} from "script/Deploy.s.sol";
+import {COWShedExecutorFactory} from "src/COWShedExecutorFactory.sol";
 import {COWShed, COWShedFactory} from "src/COWShedFactory.sol";
+import {COWShedWithExecutorSigner} from "src/COWShedWithExecutorSigner.sol";
 
 contract DeployTest is Test {
     DeployScript script;
@@ -58,6 +60,8 @@ contract DeployTest is Test {
         assertEq(address(second.cowShedForComposableCoW), address(first.cowShedForComposableCoW));
         assertEq(address(second.factory), address(first.factory));
         assertEq(address(second.factoryForComposableCoW), address(first.factoryForComposableCoW));
+        assertEq(address(second.cowShedWithExecutorSigner), address(first.cowShedWithExecutorSigner));
+        assertEq(address(second.factoryForExecutorSigner), address(first.factoryForExecutorSigner));
     }
 
     /// @dev The case that motivates the check: only the factories are new.
@@ -74,6 +78,32 @@ contract DeployTest is Test {
         );
         assertGt(address(deployment.factory).code.length, 0, "factory was not deployed");
         assertEq(deployment.factory.implementation(), expectedCowShedAddress);
+    }
+
+    /// @dev A chain that already has the earlier contracts must still get the executor signer ones.
+    function testDeploysExecutorSignerOntoExistingContracts() external {
+        address expectedCowShedAddress = vm.computeCreate2Address(SALT, keccak256(type(COWShed).creationCode));
+        address expectedFactoryAddress =
+            vm.computeCreate2Address(SALT, keccak256(factoryCreationCode(expectedCowShedAddress)));
+        vm.etch(expectedCowShedAddress, address(new COWShed()).code);
+        vm.etch(expectedFactoryAddress, address(new COWShedFactory(expectedCowShedAddress)).code);
+
+        DeployScript.Deployment memory deployment = script.deploy();
+
+        assertEq(address(deployment.cowShed), expectedCowShedAddress);
+        assertEq(address(deployment.factory), expectedFactoryAddress);
+
+        address expectedShedAddress =
+            vm.computeCreate2Address(SALT, keccak256(type(COWShedWithExecutorSigner).creationCode));
+        address expectedExecutorFactoryAddress = vm.computeCreate2Address(
+            SALT,
+            keccak256(abi.encodePacked(type(COWShedExecutorFactory).creationCode, abi.encode(expectedShedAddress)))
+        );
+        assertEq(address(deployment.cowShedWithExecutorSigner), expectedShedAddress);
+        assertGt(expectedShedAddress.code.length, 0, "executor signer shed was not deployed");
+        assertEq(address(deployment.factoryForExecutorSigner), expectedExecutorFactoryAddress);
+        assertGt(expectedExecutorFactoryAddress.code.length, 0, "executor factory was not deployed");
+        assertEq(deployment.factoryForExecutorSigner.implementation(), expectedShedAddress);
     }
 
     function factoryCreationCode(address cowShed) internal pure returns (bytes memory) {
