@@ -15,6 +15,14 @@ import {Call} from "./ICOWAuthHook.sol";
 ///      (`proxyOf(address)` / `initializeProxy(address)` / `executeHooks(...)`) is inherited
 ///      unchanged; this contract only adds the preconfigured-executor overloads.
 contract COWShedExecutorFactory is COWShedFactory {
+    /// @notice Emitted, together with `COWShedBuilt`, when a preconfigured proxy is deployed.
+    /// @dev Carries the inputs the proxy address commits to, so the address can be recomputed
+    ///      from the logs alone. `initialTrustedExecutor` is the executor at deployment; the
+    ///      proxy's current one may differ after `COWShed.updateTrustedExecutor`.
+    event COWShedBuiltWithExecutor(
+        address indexed owner, address indexed shed, address indexed initialTrustedExecutor, bytes32 salt
+    );
+
     constructor(address impl) COWShedFactory(impl) {}
 
     /// @notice deterministic address for a proxy preconfigured with a specific trusted executor
@@ -24,6 +32,12 @@ contract COWShedExecutorFactory is COWShedFactory {
     ///      salt therefore yields a different address, so nobody can front-run initialization to
     ///      preconfigure the proxy at this address with a different executor. The same owner can
     ///      also have multiple independent proxies by varying `salt`.
+    ///
+    ///      `trustedExecutor` is the executor the proxy is *initialized* with. It only fixes
+    ///      the address: the proxy's executor can later be changed with
+    ///      `COWShed.updateTrustedExecutor` without moving the proxy. To find a proxy again,
+    ///      use the executor it was deployed with (see `COWShedBuiltWithExecutor`), not its
+    ///      current one.
     /// @param owner           - The owner/admin of the proxy.
     /// @param trustedExecutor - The trusted executor the proxy is initialized with.
     /// @param salt            - Arbitrary salt to allow multiple proxies per (owner, executor).
@@ -54,6 +68,7 @@ contract COWShedExecutorFactory is COWShedFactory {
             new COWShedProxy{salt: _create2Salt(owner, trustedExecutor, salt)}(implementation, owner);
             COWShed(payable(proxy)).initialize(trustedExecutor);
             emit COWShedBuilt(owner, proxy);
+            emit COWShedBuiltWithExecutor(owner, proxy, trustedExecutor, salt);
 
             // set reverse mapping of proxy to owner
             ownerOf[proxy] = owner;
