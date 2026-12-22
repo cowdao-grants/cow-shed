@@ -32,8 +32,8 @@ contract DeployTest is Test {
         address officialFactoryAddress = 0x0a654985c5856Ab562237286f36d55c0FF637213;
         address officialCowShedForComposableCoWAddress = 0xF0D400089d5b9fACA64E3422AD6614546587cfFB;
         address officialFactoryForComposableCoWAddress = 0x221c28Ec177CF7da6f837DfD0052Ba8F265Fb4CA;
-        address officialCowShedWithMerkleSignerAddress = 0x98FEdA2E9293B8930F54eA02f4BB732239cbC306;
-        address officialFactoryWithMerkleSignerAddress = 0x834Be69c77528a72dcd4e46f61B8527F454a9Fa3;
+        address officialCowShedWithMerkleSignerAddress = 0x4bA444FF1F35B671C8e5FFD0153E7e9a163B3A47;
+        address officialFactoryWithMerkleSignerAddress = 0x50b2E8bf85521C1f041461C5F58DcB84E8AcCEE4;
 
         DeployScript.Deployment memory deployment = script.deploy();
 
