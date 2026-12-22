@@ -112,6 +112,22 @@ contract COWShedWithMerkleSignerTest is BaseTest {
         assertEq(swMerkleProxy.isValidSignature(digests[0], sig), MAGIC, "contract owner (ERC-1271) should validate");
     }
 
+    function test_isValidSignature_malformedPayloadReverts() public {
+        // Not an abi-encoded `MerkleSignature`: decoding is strict, so this reverts
+        // rather than returning `bytes4(0)`.
+        vm.expectRevert();
+        merkleProxy.isValidSignature(digests[0], hex"deadbeef");
+    }
+
+    function test_isValidSignature_malformedRootSignatureFailsClosed() public {
+        (bytes32 root, bytes32[] memory proof) = _rootAndProofForFirstDigest();
+        uint256 validTo = block.timestamp + 1 hours;
+        // Well-formed payload carrying a root signature of the wrong length.
+        bytes memory sig = _encodeSig(root, validTo, hex"deadbeef", proof);
+
+        assertEq(merkleProxy.isValidSignature(digests[0], sig), bytes4(0), "malformed root signature must fail closed");
+    }
+
     // --- helpers ---------------------------------------------------------
 
     /// @dev leaf hashing matches @openzeppelin/merkle-tree StandardMerkleTree, leafEncoding ["bytes32"].

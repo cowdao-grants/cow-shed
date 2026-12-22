@@ -48,7 +48,11 @@ abstract contract ERC1271MerkleValidator is IERC1271 {
     /**
      * @param _hash GPv2 order digest, computed and passed by the settlement.
      * @param signature abi.encoded `MerkleSignature`.
-     * @return `MAGIC_VALUE` if the order is authorized, `bytes4(0)` otherwise (fail closed).
+     * @return `MAGIC_VALUE` if the order is authorized, `bytes4(0)` if a well-formed
+     *         `MerkleSignature` does not authorize it.
+     * @dev Decoding is strict: a `signature` that is not a valid abi-encoded
+     *      `MerkleSignature` reverts instead of returning `bytes4(0)`. Either way the
+     *      order is rejected, since the settlement only accepts `MAGIC_VALUE`.
      */
     function isValidSignature(bytes32 _hash, bytes memory signature) public view override returns (bytes4) {
         MerkleSignature memory sig = abi.decode(signature, (MerkleSignature));
