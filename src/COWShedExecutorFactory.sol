@@ -16,6 +16,13 @@ import {ICOWShedSetup} from "./ICOWShedSetup.sol";
 ///      (`proxyOf(address)` / `initializeProxy(address)` / `executeHooks(...)`) is inherited
 ///      unchanged; this contract only adds the preconfigured-executor overloads.
 contract COWShedExecutorFactory is COWShedFactory {
+    error OnlyOwner();
+    error AlreadyDeployed();
+
+    /// @notice emitted when the owner deploys a shed at its setup-committed address without
+    ///         running the committed setup call.
+    event SetupSkipped(address indexed owner, address indexed shed, address setupTarget);
+
     /// @notice Emitted, together with `COWShedBuilt`, when a preconfigured proxy is deployed.
     /// @dev Carries the inputs the proxy address commits to, so the address can be recomputed
     ///      from the logs alone. `initialTrustedExecutor` is the executor at deployment; the
@@ -78,13 +85,8 @@ contract COWShedExecutorFactory is COWShedFactory {
     function initializeProxy(address owner, address trustedExecutor, bytes32 salt) public returns (address proxy) {
         proxy = proxyOf(owner, trustedExecutor, salt);
         if (proxy.code.length == 0) {
-            new COWShedProxy{salt: _create2Salt(owner, trustedExecutor, salt)}(implementation, owner);
-            COWShed(payable(proxy)).initialize(trustedExecutor);
-            emit COWShedBuilt(owner, proxy);
+            _deployPreconfiguredProxy(owner, trustedExecutor, _create2Salt(owner, trustedExecutor, salt), proxy);
             emit COWShedBuiltWithExecutor(owner, proxy, trustedExecutor, salt);
-
-            // set reverse mapping of proxy to owner
-            ownerOf[proxy] = owner;
         }
     }
 
@@ -109,6 +111,20 @@ contract COWShedExecutorFactory is COWShedFactory {
     ///      never collide with the base per-owner salt `bytes32(uint256(uint160(owner)))`.
     function _create2Salt(address owner, address trustedExecutor, bytes32 salt) internal pure returns (bytes32) {
         return keccak256(abi.encode(owner, trustedExecutor, salt));
+    }
+
+    /// @dev deploy and initialize a preconfigured proxy at `proxy`, which the caller must have
+    ///      derived from `create2Salt`. Callers are responsible for the "not already deployed"
+    ///      check.
+    function _deployPreconfiguredProxy(address owner, address trustedExecutor, bytes32 create2Salt, address proxy)
+        internal
+    {
+        new COWShedProxy{salt: create2Salt}(implementation, owner);
+        COWShed(payable(proxy)).initialize(trustedExecutor);
+        emit COWShedBuilt(owner, proxy);
+
+        // set reverse mapping of proxy to owner
+        ownerOf[proxy] = owner;
     }
 
     // --- deploy-time setup call --------------------------------------------------------------
@@ -173,20 +189,97 @@ contract COWShedExecutorFactory is COWShedFactory {
     ) public returns (address proxy) {
         proxy = proxyOf(owner, trustedExecutor, salt, setupTarget, setupData);
         if (proxy.code.length == 0) {
-            new COWShedProxy{salt: _setupSalt(owner, trustedExecutor, salt, setupTarget, setupData)}(
-                implementation, owner
+            _deployPreconfiguredProxy(
+                owner, trustedExecutor, _setupSalt(owner, trustedExecutor, salt, setupTarget, setupData), proxy
             );
-            COWShed(payable(proxy)).initialize(trustedExecutor);
-            emit COWShedBuilt(owner, proxy);
-
-            // set reverse mapping of proxy to owner
-            ownerOf[proxy] = owner;
 
             emit COWShedBuiltWithSetup(owner, proxy, trustedExecutor, salt, setupTarget, keccak256(setupData));
 
             // run the one-time setup call, passing the deployed proxy address to the target
             ICOWShedSetup(setupTarget).setup(proxy, owner, setupData);
         }
+    }
+
+    /// @notice deploy a preconfigured proxy at its setup-committed address *without* running the
+    ///         committed setup call, and execute `calls` as the shed. Only callable by the owner.
+    /// @dev Last-resort recovery hatch: that address can otherwise only be deployed by
+    ///      `initializeProxyWithSetup`, so a setup call that can never succeed would strand any
+    ///      funds already sent there forever. Gating it on the owner keeps the setup path
+    ///      grief-free, and grants the owner nothing they don't already have as the proxy admin.
+    ///      Consumers must therefore not infer that the setup ran from the shed's address alone;
+    ///      watch `SetupSkipped`.
+    ///
+    ///      `calls` runs in the same transaction because the committed `trustedExecutor` cannot be
+    ///      swapped out for the rescue and is trusted the moment the shed exists: sweeping
+    ///      separately would leave it a window to drain the shed first.
+    ///
+    ///      Reverts with `AlreadyDeployed` if the shed already exists and `calls` is not empty,
+    ///      for example because someone ran `initializeProxyWithSetup` first. The calls cannot
+    ///      be run through the factory then; the owner, as the shed's admin, can still run
+    ///      them with `COWShed.trustedExecuteHooks` directly. With no `calls`, an existing
+    ///      shed is returned as is.
+    /// @param owner           - The owner/admin of the proxy. Must be the caller.
+    /// @param trustedExecutor - The trusted executor the proxy ends up configured with.
+    /// @param salt            - Arbitrary salt to allow multiple proxies per (owner, executor).
+    /// @param setupTarget     - The setup target committed into the address, *not* called.
+    /// @param setupData       - The setup data committed into the address, *not* used.
+    /// @param calls           - Calls to execute as the shed, e.g. to withdraw stranded funds.
+    /// @return proxy          - The address of the (possibly newly) deployed proxy.
+    function initializeProxyWithoutSetup(
+        address owner,
+        address trustedExecutor,
+        bytes32 salt,
+        address setupTarget,
+        bytes calldata setupData,
+        Call[] calldata calls
+    ) external returns (address proxy) {
+        if (msg.sender != owner) {
+            revert OnlyOwner();
+        }
+        proxy = proxyOf(owner, trustedExecutor, salt, setupTarget, setupData);
+        if (proxy.code.length == 0) {
+            // to run `calls` as the shed, the factory has to hold a trusted role on it, which it
+            // hands over to the committed executor as the last thing it does.
+            bool takeTrustedRole = calls.length > 0;
+            _deployPreconfiguredProxy(
+                owner,
+                takeTrustedRole ? address(this) : trustedExecutor,
+                _setupSalt(owner, trustedExecutor, salt, setupTarget, setupData),
+                proxy
+            );
+            emit COWShedBuiltWithSetup(owner, proxy, trustedExecutor, salt, setupTarget, keccak256(setupData));
+            emit SetupSkipped(owner, proxy, setupTarget);
+
+            if (takeTrustedRole) {
+                COWShed(payable(proxy)).trustedExecuteHooks(_withHandover(calls, proxy, trustedExecutor));
+            }
+        } else if (calls.length > 0) {
+            // the factory holds no role on a shed that already exists, so it cannot run `calls`.
+            // Revert rather than report a rescue that did nothing.
+            revert AlreadyDeployed();
+        }
+    }
+
+    /// @dev `calls` followed by a call handing the trusted role over to `trustedExecutor`, so the
+    ///      shed ends up in exactly the configuration its address commits to. Appended last and
+    ///      not allowed to fail, so no owner-supplied call can leave the factory trusted:
+    ///      `updateTrustedExecutor` is `onlySelf`, hence routed as a call from the shed itself.
+    function _withHandover(Call[] calldata calls, address proxy, address trustedExecutor)
+        internal
+        pure
+        returns (Call[] memory withHandover)
+    {
+        withHandover = new Call[](calls.length + 1);
+        for (uint256 i = 0; i < calls.length; i++) {
+            withHandover[i] = calls[i];
+        }
+        withHandover[calls.length] = Call({
+            target: proxy,
+            value: 0,
+            callData: abi.encodeCall(COWShed.updateTrustedExecutor, (trustedExecutor)),
+            allowFailure: false,
+            isDelegateCall: false
+        });
     }
 
     /// @dev create2 salt committing to the owner, trusted executor, user salt, and the setup call
