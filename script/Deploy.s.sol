@@ -7,7 +7,7 @@ import {COWShed, COWShedFactory} from "src/COWShedFactory.sol";
 
 import {COWShedExecutorFactory} from "src/COWShedExecutorFactory.sol";
 import {COWShedForComposableCoW} from "src/COWShedForComposableCoW.sol";
-import {COWShedWithExecutorSigner} from "src/COWShedWithExecutorSigner.sol";
+import {COWShedWithExecutorSigner, ICowSettlement} from "src/COWShedWithExecutorSigner.sol";
 import {IComposableCow} from "src/IComposableCow.sol";
 
 bytes32 constant SALT = bytes32(0);
@@ -68,7 +68,7 @@ contract DeployScript is Script {
         );
         if (address(cowShedWithExecutorSigner).code.length == 0) {
             vm.broadcast();
-            new COWShedWithExecutorSigner{salt: SALT}(cowSettlement);
+            new COWShedWithExecutorSigner{salt: SALT}(ICowSettlement(cowSettlement));
         }
 
         // Deploy factory

@@ -7,6 +7,11 @@ import {LibAuthenticatedHooks} from "./LibAuthenticatedHooks.sol";
 import {LibCowOrder} from "./LibCowOrder.sol";
 import {ECDSA} from "solady/utils/ECDSA.sol";
 
+/// @dev The part of the GPv2 settlement contract this shed relies on.
+interface ICowSettlement {
+    function domainSeparator() external view returns (bytes32);
+}
+
 /// @title COWShedWithExecutorSigner
 /// @notice A COWShed variant that is itself an EIP-1271 signer for CoW Protocol orders. When a
 ///         trusted executor contract is configured it delegates signature validity to it;
@@ -22,16 +27,13 @@ import {ECDSA} from "solady/utils/ECDSA.sol";
 ///      canonical GPv2 `Order` type, differing only in the EIP-712 domain separator.
 contract COWShedWithExecutorSigner is COWShed, IERC1271 {
     /// @notice GPv2 settlement contract whose domain separator CoW order digests are built under.
-    address public immutable cowSettlement;
+    ICowSettlement public immutable COW_SETTLEMENT;
 
     /// @dev EIP-712 type of the message the executor is asked to approve.
     bytes32 internal constant EXECUTOR_APPROVAL_TYPE_HASH = keccak256("ExecutorApproval(bytes32 hash)");
 
-    bytes32 private constant EIP712_DOMAIN_TYPE_HASH =
-        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
-
-    constructor(address _cowSettlement) {
-        cowSettlement = _cowSettlement;
+    constructor(ICowSettlement cowSettlement) {
+        COW_SETTLEMENT = cowSettlement;
     }
 
     /// @inheritdoc IERC1271
@@ -46,6 +48,12 @@ contract COWShedWithExecutorSigner is COWShed, IERC1271 {
     ///      this shed's domain separator. Binding to the shed's domain separator prevents the
     ///      signature from being replayed to the owner's EOA (which signs under the GPv2 domain)
     ///      or to any other shed the owner controls. Returns `bytes4(0)` otherwise.
+    ///
+    ///      Decoding the owner path is strict: a `signature` that is not a valid
+    ///      `abi.encode(GPv2Order, ownerSig)` reverts instead of returning `bytes4(0)`. Either
+    ///      way the order is rejected, since the settlement only accepts the magic value. A
+    ///      well-formed payload carrying a malformed `ownerSig` does not revert and returns
+    ///      `bytes4(0)`.
     function isValidSignature(bytes32 hash, bytes calldata signature) external view override returns (bytes4) {
         address executor = _state().trustedExecutor;
         if (executor.code.length != 0) {
@@ -80,12 +88,10 @@ contract COWShedWithExecutorSigner is COWShed, IERC1271 {
     }
 
     /// @notice The GPv2 domain separator that CoW order digests are computed under.
+    /// @dev Read from the settlement contract itself rather than rebuilt here, so it cannot
+    ///      drift from the one orders are actually settled under.
     function cowDomainSeparator() public view returns (bytes32) {
-        return keccak256(
-            abi.encode(
-                EIP712_DOMAIN_TYPE_HASH, keccak256("Gnosis Protocol"), keccak256("v2"), block.chainid, cowSettlement
-            )
-        );
+        return COW_SETTLEMENT.domainSeparator();
     }
 
     /// @notice The digest the owner signs to authorize `order` for this shed via EIP-1271: the

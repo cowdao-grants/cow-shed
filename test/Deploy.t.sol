@@ -3,7 +3,7 @@ pragma solidity ^0.8.25;
 
 import {Test, Vm} from "forge-std/Test.sol";
 
-import {DeployScript, SALT} from "script/Deploy.s.sol";
+import {DEFAULT_SETTLEMENT, DeployScript, SALT} from "script/Deploy.s.sol";
 import {COWShedExecutorFactory} from "src/COWShedExecutorFactory.sol";
 import {COWShed, COWShedFactory} from "src/COWShedFactory.sol";
 import {COWShedWithExecutorSigner} from "src/COWShedWithExecutorSigner.sol";
@@ -93,8 +93,10 @@ contract DeployTest is Test {
         assertEq(address(deployment.cowShed), expectedCowShedAddress);
         assertEq(address(deployment.factory), expectedFactoryAddress);
 
-        address expectedShedAddress =
-            vm.computeCreate2Address(SALT, keccak256(type(COWShedWithExecutorSigner).creationCode));
+        address expectedShedAddress = vm.computeCreate2Address(
+            SALT,
+            keccak256(abi.encodePacked(type(COWShedWithExecutorSigner).creationCode, abi.encode(DEFAULT_SETTLEMENT)))
+        );
         address expectedExecutorFactoryAddress = vm.computeCreate2Address(
             SALT,
             keccak256(abi.encodePacked(type(COWShedExecutorFactory).creationCode, abi.encode(expectedShedAddress)))

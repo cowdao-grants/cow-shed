@@ -8,7 +8,7 @@ import {COWShed, Call} from "src/COWShed.sol";
 import {COWShedExecutorFactory} from "src/COWShedExecutorFactory.sol";
 import {COWShedFactory} from "src/COWShedFactory.sol";
 import {COWShedProxy} from "src/COWShedProxy.sol";
-import {COWShedWithExecutorSigner} from "src/COWShedWithExecutorSigner.sol";
+import {COWShedWithExecutorSigner, ICowSettlement} from "src/COWShedWithExecutorSigner.sol";
 import {IERC1271} from "src/IERC1271.sol";
 import {LibAuthenticatedHooks} from "src/LibAuthenticatedHooks.sol";
 import {LibCowOrder} from "src/LibCowOrder.sol";
@@ -27,6 +27,21 @@ contract MockExecutor is IERC1271 {
     }
 }
 
+/// @dev Reports the domain separator the real GPv2 settlement would, built from its own address.
+contract MockSettlement is ICowSettlement {
+    function domainSeparator() external view override returns (bytes32) {
+        return keccak256(
+            abi.encode(
+                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
+                keccak256("Gnosis Protocol"),
+                keccak256("v2"),
+                block.chainid,
+                address(this)
+            )
+        );
+    }
+}
+
 contract COWShedWithExecutorSignerTest is BaseTest {
     COWShed executorSignerImpl;
     COWShedExecutorFactory executorFactory;
@@ -39,7 +54,10 @@ contract COWShedWithExecutorSignerTest is BaseTest {
     function setUp() public override {
         super.setUp();
 
-        executorSignerImpl = new COWShedWithExecutorSigner(COW_SETTLEMENT);
+        // stand-in for the settlement contract, which only needs to report its domain separator
+        vm.etch(COW_SETTLEMENT, address(new MockSettlement()).code);
+
+        executorSignerImpl = new COWShedWithExecutorSigner(ICowSettlement(COW_SETTLEMENT));
         executorFactory = new COWShedExecutorFactory(address(executorSignerImpl));
         executor = new MockExecutor();
     }
@@ -367,6 +385,23 @@ contract COWShedWithExecutorSignerTest is BaseTest {
         bytes memory sig = abi.encode(order, hex"deadbeef");
 
         assertEq(IERC1271(proxy).isValidSignature(cowDigest, sig), bytes4(0), "malformed inner sig should reject");
+    }
+
+    function testMalformedOuterSignatureReverts() external {
+        address proxy = executorFactory.initializeProxy(user.addr, address(0), SALT_A);
+
+        // not an `abi.encode(GPv2Order, ownerSig)`: decoding is strict, so this reverts rather
+        // than returning `bytes4(0)`
+        vm.expectRevert();
+        IERC1271(proxy).isValidSignature(keccak256("order"), hex"deadbeef");
+    }
+
+    function testCowDomainSeparatorIsReadFromSettlement() external {
+        address proxy = executorFactory.initializeProxy(user.addr, address(0), SALT_A);
+        bytes32 reported = keccak256("domain separator reported by the settlement");
+        vm.mockCall(COW_SETTLEMENT, abi.encodeCall(ICowSettlement.domainSeparator, ()), abi.encode(reported));
+
+        assertEq(COWShedWithExecutorSigner(payable(proxy)).cowDomainSeparator(), reported);
     }
 
     function testExecutorContractIsAuthoritativeOverOwnerOrder() external {
