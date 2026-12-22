@@ -187,7 +187,14 @@ contract COWShedExecutorFactorySetupTest is BaseTest {
         calls[0] =
             Call({target: recipient, value: 1 ether, callData: hex"", allowFailure: false, isDelegateCall: false});
 
-        vm.expectEmit(true, true, true, true);
+        // logged like any other setup shed, with the committed executor, plus the skip marker
+        vm.expectEmit(address(executorFactory));
+        emit COWShedFactory.COWShedBuilt(user.addr, predicted);
+        vm.expectEmit(address(executorFactory));
+        emit COWShedExecutorFactory.COWShedBuiltWithSetup(
+            user.addr, predicted, address(routingExecutor), SALT, address(bad), keccak256(data)
+        );
+        vm.expectEmit(address(executorFactory));
         emit COWShedExecutorFactory.SetupSkipped(user.addr, predicted, address(bad));
         vm.prank(user.addr);
         address deployed = executorFactory.initializeProxyWithoutSetup(
