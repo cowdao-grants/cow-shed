@@ -2,6 +2,7 @@
 pragma solidity ^0.8.25;
 
 import {IERC1271} from "./IERC1271.sol";
+import {LibAuthenticatedHooks} from "./LibAuthenticatedHooks.sol";
 import {MerkleProofLib} from "solady/utils/MerkleProofLib.sol";
 import {SignatureCheckerLib} from "solady/utils/SignatureCheckerLib.sol";
 
@@ -28,9 +29,6 @@ abstract contract ERC1271MerkleValidator is IERC1271 {
     /// @dev EIP-712 typehash for the owner's root commitment.
     bytes32 internal constant ROOT_TYPE_HASH = keccak256("OrderRoot(bytes32 root,uint256 validTo)");
 
-    /// @dev ERC-1271 magic value returned on successful validation.
-    bytes4 internal constant MAGIC_VALUE = 0x1626ba7e;
-
     /// @dev The payload the solver carries in the settlement's `signature` field.
     struct MerkleSignature {
         bytes32 root; // merkle root of authorized order digests
@@ -48,13 +46,13 @@ abstract contract ERC1271MerkleValidator is IERC1271 {
     /**
      * @param _hash GPv2 order digest, computed and passed by the settlement.
      * @param signature abi.encoded `MerkleSignature`.
-     * @return `MAGIC_VALUE` if the order is authorized, `bytes4(0)` if a well-formed
+     * @return The ERC-1271 magic value if the order is authorized, `bytes4(0)` if a well-formed
      *         `MerkleSignature` does not authorize it.
      * @dev Decoding is strict: a `signature` that is not a valid abi-encoded
      *      `MerkleSignature` reverts instead of returning `bytes4(0)`. Either way the
-     *      order is rejected, since the settlement only accepts `MAGIC_VALUE`.
+     *      order is rejected, since the settlement only accepts the magic value.
      */
-    function isValidSignature(bytes32 _hash, bytes memory signature) public view override returns (bytes4) {
+    function isValidSignature(bytes32 _hash, bytes calldata signature) external view override returns (bytes4) {
         MerkleSignature memory sig = abi.decode(signature, (MerkleSignature));
 
         // Ensure the signature hasn't expired
@@ -74,7 +72,7 @@ abstract contract ERC1271MerkleValidator is IERC1271 {
             return bytes4(0);
         }
 
-        return MAGIC_VALUE;
+        return LibAuthenticatedHooks.MAGIC_VALUE_1271;
     }
 
     function _rootDigest(bytes32 root, uint256 validTo) internal view returns (bytes32) {
