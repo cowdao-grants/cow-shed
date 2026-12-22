@@ -23,9 +23,15 @@ import {SignatureCheckerLib} from "solady/utils/SignatureCheckerLib.sol";
  *
  *      Authorization is time-bounded via `validTo`, and can additionally be cancelled
  *      before expiry via on-chain revocation: a whole root (bulk cancel, one SSTORE) or
- *      a single order digest. Revocations are additive and permanent — to re-enable, the
- *      owner signs a fresh root. The registry lives at a dedicated, namespaced storage
- *      slot so it never collides with the shed's own state.
+ *      a single order digest. Revocations are permanent and the two kinds differ in
+ *      what a later root can do:
+ *      - Revoking a root blocks only that root. The orders under it are not blocked
+ *        themselves: if the owner signs a new root that contains one of them, that
+ *        order validates again under the new root.
+ *      - Revoking an order blocks its digest under every root, past or future. Signing
+ *        a new root that contains it does not re-enable it.
+ *      The registry lives at a dedicated, namespaced storage slot so it never collides
+ *      with the shed's own state.
  */
 abstract contract ERC1271MerkleValidator is IERC1271 {
     /// @dev EIP-712 typehash for the owner's root commitment.
@@ -38,6 +44,7 @@ abstract contract ERC1271MerkleValidator is IERC1271 {
 
     /// @notice Emitted when an entire root (and therefore every order under it) is revoked.
     event RootRevoked(bytes32 indexed root);
+
     /// @notice Emitted when a single order digest is revoked.
     event OrderRevoked(bytes32 indexed orderDigest);
 

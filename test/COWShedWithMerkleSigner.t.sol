@@ -144,6 +144,37 @@ contract COWShedWithMerkleSignerTest is BaseTest {
         assertEq(merkleProxy.isValidSignature(digests[2], sig2), MAGIC, "sibling order under same root still valid");
     }
 
+    function test_revokedRoot_orderValidatesAgainUnderNewRoot() public {
+        uint256 validTo = block.timestamp + 1 hours;
+        (bytes32 root, bytes32[] memory proof) = _rootAndProof(0);
+
+        vm.prank(user.addr);
+        merkleProxy.revokeRoot(root);
+
+        // A new root that commits to the same order: here a tree with that order as its only leaf.
+        bytes32 newRoot = _leaf(digests[0]);
+        bytes memory newRootSig = _signRootEOA(user, merkleProxyAddr, newRoot, validTo);
+        bytes memory newSig = _encodeSig(newRoot, validTo, newRootSig, new bytes32[](0));
+
+        bytes memory oldSig = _encodeSig(root, validTo, _signRootEOA(user, merkleProxyAddr, root, validTo), proof);
+        assertEq(merkleProxy.isValidSignature(digests[0], oldSig), bytes4(0), "revoked root stays revoked");
+        assertEq(merkleProxy.isValidSignature(digests[0], newSig), MAGIC, "order is valid again under the new root");
+    }
+
+    function test_revokedOrder_staysRevokedUnderNewRoot() public {
+        uint256 validTo = block.timestamp + 1 hours;
+
+        vm.prank(user.addr);
+        merkleProxy.revokeOrder(digests[0]);
+
+        // A new root that commits to the revoked order does not bring it back.
+        bytes32 newRoot = _leaf(digests[0]);
+        bytes memory newRootSig = _signRootEOA(user, merkleProxyAddr, newRoot, validTo);
+        bytes memory newSig = _encodeSig(newRoot, validTo, newRootSig, new bytes32[](0));
+
+        assertEq(merkleProxy.isValidSignature(digests[0], newSig), bytes4(0), "revoked order must stay revoked");
+    }
+
     function test_revokeRoots_batch() public {
         (bytes32 root, bytes32[] memory proof) = _rootAndProof(0);
         uint256 validTo = block.timestamp + 1 hours;
