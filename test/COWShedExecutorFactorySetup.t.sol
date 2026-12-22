@@ -277,6 +277,45 @@ contract COWShedExecutorFactorySetupTest is BaseTest {
         assertEq(predicted.code.length, 0, "should not have deployed when a rescue call reverts");
     }
 
+    function testRescueRevertsIfShedAlreadyDeployed() external {
+        bytes memory data = _pingData(0);
+        // someone runs the setup path first, e.g. racing the owner's rescue
+        address deployed = executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), data
+        );
+        vm.deal(deployed, 1 ether);
+
+        Call[] memory calls = new Call[](1);
+        calls[0] =
+            Call({target: user.addr, value: 1 ether, callData: hex"", allowFailure: false, isDelegateCall: false});
+
+        // the rescue cannot run its calls on an existing shed, and says so
+        vm.prank(user.addr);
+        vm.expectRevert(COWShedExecutorFactory.AlreadyDeployed.selector);
+        executorFactory.initializeProxyWithoutSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), data, calls
+        );
+        assertEq(deployed.balance, 1 ether, "funds should not have moved");
+
+        // the owner can still run the same calls directly, as the shed's admin
+        vm.prank(user.addr);
+        COWShed(payable(deployed)).trustedExecuteHooks(calls);
+        assertEq(deployed.balance, 0, "owner should be able to rescue directly");
+    }
+
+    function testInitializeProxyWithoutSetupReturnsExistingShedWithoutCalls() external {
+        bytes memory data = _pingData(0);
+        address deployed = executorFactory.initializeProxyWithSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), data
+        );
+
+        vm.prank(user.addr);
+        address again = executorFactory.initializeProxyWithoutSetup(
+            user.addr, address(routingExecutor), SALT, address(routingExecutor), data, new Call[](0)
+        );
+        assertEq(again, deployed, "should return the existing shed");
+    }
+
     function testInitializeProxyWithoutSetupOnlyOwner() external {
         bytes memory data = _pingData(0);
         address predicted =

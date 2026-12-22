@@ -17,6 +17,7 @@ import {ICOWShedSetup} from "./ICOWShedSetup.sol";
 ///      unchanged; this contract only adds the preconfigured-executor overloads.
 contract COWShedExecutorFactory is COWShedFactory {
     error OnlyOwner();
+    error AlreadyDeployed();
 
     /// @notice emitted when the owner deploys a shed at its setup-committed address without
     ///         running the committed setup call.
@@ -211,6 +212,12 @@ contract COWShedExecutorFactory is COWShedFactory {
     ///      `calls` runs in the same transaction because the committed `trustedExecutor` cannot be
     ///      swapped out for the rescue and is trusted the moment the shed exists: sweeping
     ///      separately would leave it a window to drain the shed first.
+    ///
+    ///      Reverts with `AlreadyDeployed` if the shed already exists and `calls` is not empty,
+    ///      for example because someone ran `initializeProxyWithSetup` first. The calls cannot
+    ///      be run through the factory then; the owner, as the shed's admin, can still run
+    ///      them with `COWShed.trustedExecuteHooks` directly. With no `calls`, an existing
+    ///      shed is returned as is.
     /// @param owner           - The owner/admin of the proxy. Must be the caller.
     /// @param trustedExecutor - The trusted executor the proxy ends up configured with.
     /// @param salt            - Arbitrary salt to allow multiple proxies per (owner, executor).
@@ -246,6 +253,10 @@ contract COWShedExecutorFactory is COWShedFactory {
             if (takeTrustedRole) {
                 COWShed(payable(proxy)).trustedExecuteHooks(_withHandover(calls, proxy, trustedExecutor));
             }
+        } else if (calls.length > 0) {
+            // the factory holds no role on a shed that already exists, so it cannot run `calls`.
+            // Revert rather than report a rescue that did nothing.
+            revert AlreadyDeployed();
         }
     }
 
