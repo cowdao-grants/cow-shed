@@ -32,7 +32,11 @@ contract COWShedExecutorFactory is COWShedFactory {
         return address(
             uint160(
                 uint256(
-                    keccak256(abi.encodePacked(hex"ff", address(this), _create2Salt(owner, trustedExecutor, salt), initCodeHash))
+                    keccak256(
+                        abi.encodePacked(
+                            hex"ff", address(this), _create2Salt(owner, trustedExecutor, salt), initCodeHash
+                        )
+                    )
                 )
             )
         );
