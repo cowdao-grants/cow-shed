@@ -5,6 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 
 import {DeployScript, SALT} from "script/Deploy.s.sol";
 import {COWShed, COWShedFactory} from "src/COWShedFactory.sol";
+import {COWShedWithMerkleSigner} from "src/COWShedWithMerkleSigner.sol";
 
 contract DeployTest is Test {
     DeployScript script;
@@ -58,6 +59,8 @@ contract DeployTest is Test {
         assertEq(address(second.cowShedForComposableCoW), address(first.cowShedForComposableCoW));
         assertEq(address(second.factory), address(first.factory));
         assertEq(address(second.factoryForComposableCoW), address(first.factoryForComposableCoW));
+        assertEq(address(second.cowShedWithMerkleSigner), address(first.cowShedWithMerkleSigner));
+        assertEq(address(second.factoryWithMerkleSigner), address(first.factoryWithMerkleSigner));
     }
 
     /// @dev The case that motivates the check: only the factories are new.
@@ -74,6 +77,31 @@ contract DeployTest is Test {
         );
         assertGt(address(deployment.factory).code.length, 0, "factory was not deployed");
         assertEq(deployment.factory.implementation(), expectedCowShedAddress);
+    }
+
+    /// @dev A chain that already has the earlier contracts must still get the merkle signer ones.
+    function testDeploysMerkleSignerOntoExistingContracts() external {
+        address expectedCowShedAddress = vm.computeCreate2Address(SALT, keccak256(type(COWShed).creationCode));
+        address expectedFactoryAddress =
+            vm.computeCreate2Address(SALT, keccak256(factoryCreationCode(expectedCowShedAddress)));
+        vm.etch(expectedCowShedAddress, address(new COWShed()).code);
+        vm.etch(expectedFactoryAddress, address(new COWShedFactory(expectedCowShedAddress)).code);
+
+        DeployScript.Deployment memory deployment = script.deploy();
+
+        assertEq(address(deployment.cowShed), expectedCowShedAddress);
+        assertEq(address(deployment.factory), expectedFactoryAddress);
+
+        address expectedMerkleShedAddress =
+            vm.computeCreate2Address(SALT, keccak256(type(COWShedWithMerkleSigner).creationCode));
+        assertEq(address(deployment.cowShedWithMerkleSigner), expectedMerkleShedAddress);
+        assertGt(expectedMerkleShedAddress.code.length, 0, "merkle signer shed was not deployed");
+        assertEq(
+            address(deployment.factoryWithMerkleSigner),
+            vm.computeCreate2Address(SALT, keccak256(factoryCreationCode(expectedMerkleShedAddress)))
+        );
+        assertGt(address(deployment.factoryWithMerkleSigner).code.length, 0, "merkle signer factory was not deployed");
+        assertEq(deployment.factoryWithMerkleSigner.implementation(), expectedMerkleShedAddress);
     }
 
     function factoryCreationCode(address cowShed) internal pure returns (bytes memory) {

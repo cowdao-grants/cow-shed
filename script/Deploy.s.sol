@@ -54,8 +54,11 @@ contract DeployScript is Script {
         }
 
         // Deploy COWShed that validates orders via an owner-signed merkle root
-        vm.broadcast();
-        COWShed cowShedWithMerkleSigner = new COWShedWithMerkleSigner{salt: SALT}();
+        COWShed cowShedWithMerkleSigner = COWShed(payable(create2Address(type(COWShedWithMerkleSigner).creationCode)));
+        if (address(cowShedWithMerkleSigner).code.length == 0) {
+            vm.broadcast();
+            new COWShedWithMerkleSigner{salt: SALT}();
+        }
 
         // Deploy factory
         COWShedFactory factory = COWShedFactory(create2Address(factoryCreationCode(address(cowShed))));
@@ -73,8 +76,12 @@ contract DeployScript is Script {
         }
 
         // Deploy factory
-        vm.broadcast();
-        COWShedFactory factoryWithMerkleSigner = new COWShedFactory{salt: SALT}(address(cowShedWithMerkleSigner));
+        COWShedFactory factoryWithMerkleSigner =
+            COWShedFactory(create2Address(factoryCreationCode(address(cowShedWithMerkleSigner))));
+        if (address(factoryWithMerkleSigner).code.length == 0) {
+            vm.broadcast();
+            new COWShedFactory{salt: SALT}(address(cowShedWithMerkleSigner));
+        }
 
         return Deployment({
             cowShed: cowShed,
